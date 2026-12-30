@@ -141,6 +141,7 @@ meta-example/
 ├── post-fs-data.sh          (post-fs-data 阶段脚本)
 ├── service.sh               (late_start service 脚本)
 ├── boot-completed.sh        (启动完成脚本)
+├── emulated-soft-reboot.sh  (软重启脚本)
 ├── uninstall.sh             (元模块自己的卸载脚本)
 └── [任何其他文件]
 ```
@@ -233,6 +234,8 @@ done
 
 **注意**: 安装元模块本身时**不会**调用此脚本。
 
+**热安装**: `metainstall.sh` 返回后，KernelSU 会自行处理[热安装](module.md#hot-install)请求。如果你的元模块自己实现了热安装，请在 `KSU_HAS_HOT_INSTALL` 为 `true` 时跳过。
+
 #### 3. metauninstall.sh - 清理钩子
 
 **目的**: 卸载常规模块时清理资源。
@@ -296,9 +299,10 @@ boot-completed 阶段:
 **要点:**
 
 - `metamount.sh` 在所有 post-fs-data 脚本(元模块和常规模块)**之后**运行
-- 元模块生命周期脚本(`post-fs-data.sh`、`service.sh`、`boot-completed.sh`)始终在常规模块脚本之前运行
+- 元模块生命周期脚本(`post-fs-data.sh`、`service.sh`、`boot-completed.sh`、`emulated-soft-reboot.sh`)始终在常规模块脚本之前运行
 - `.d` 目录中的通用脚本在元模块脚本之前运行
 - `post-mount` 阶段在挂载完成后运行
+- 在[软重启](module.md#soft-reboot)期间，`emulated-soft-reboot` 阶段在停止用户空间服务及重新运行 `post-fs-data`、`metamount.sh` 之前执行
 
 ### 符号链接机制
 

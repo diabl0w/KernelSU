@@ -39,7 +39,7 @@ mod android {
 
     pub(super) fn ensure_gki_kernel() -> Result<()> {
         let version = get_kernel_version()?;
-        let is_gki = version.0 == 5 && version.1 >= 10 || version.2 > 5;
+        let is_gki = version.0 == 5 && version.1 >= 10 || version.0 > 5;
         ensure!(is_gki, "only support GKI kernel");
         Ok(())
     }
@@ -68,13 +68,18 @@ mod android {
     }
 
     fn parse_kmi(version: &str) -> Result<String> {
-        let re = Regex::new(r"(.* )?(\d+\.\d+)(\S+)?(android\d+)(.*)")?;
+        let re = Regex::new(r"(.* )?(\d+\.\d+)(\S+)?(android\d+)(?:-(\d+))?(.*)")?;
         let cap = re
             .captures(version)
             .ok_or_else(|| anyhow::anyhow!("Failed to get KMI from boot/modules"))?;
         let android_version = cap.get(4).map_or("", |m| m.as_str());
         let kernel_version = cap.get(2).map_or("", |m| m.as_str());
-        Ok(format!("{android_version}-{kernel_version}"))
+        let generation = cap.get(5).and_then(|m| m.as_str().parse().ok());
+        Ok(super::format_kmi(
+            android_version,
+            kernel_version,
+            generation,
+        ))
     }
 
     fn parse_kmi_from_uname() -> Result<String> {
@@ -329,8 +334,33 @@ fn map_file(file: &Path) -> Result<Mmap> {
     Ok(mmap)
 }
 
+/// KMIs whose ABI broke within one Android release, so modules are built per
+/// KMI generation (named `<kmi>-kg<generation>`). Generations are ascending.
+const KMI_GENERATIONS: &[(&str, &[u32])] = &[("android17-6.18", &[5, 6])];
+
+/// Formats a KMI name such as `android15-6.6`, appending `-kg<N>` for KMIs
+/// listed in [`KMI_GENERATIONS`]. The newest generation not exceeding the
+/// running one is chosen; an unknown generation selects the newest.
+pub fn format_kmi(android_version: &str, kernel_version: &str, generation: Option<u32>) -> String {
+    let kmi = format!("{android_version}-{kernel_version}");
+    let Some((_, generations)) = KMI_GENERATIONS.iter().find(|(name, _)| *name == kmi) else {
+        return kmi;
+    };
+    let chosen = generation
+        .and_then(|current| generations.iter().rev().find(|g| **g <= current))
+        .or_else(|| match generation {
+            Some(_) => generations.first(),
+            None => generations.last(),
+        });
+    match chosen {
+        Some(g) => format!("{kmi}-kg{g}"),
+        None => kmi,
+    }
+}
+
 pub fn parse_kmi(buffer: &[u8]) -> Result<String> {
-    let re = Regex::new(r"(\d+\.\d+)(?:\S+)?(android\d+)").context("Failed to compile regex")?;
+    let re = Regex::new(r"(\d+\.\d+)(?:\S+)?(android\d+)(?:-(\d+))?")
+        .context("Failed to compile regex")?;
     buffer
         .windows(4)
         .enumerate()
@@ -350,10 +380,11 @@ pub fn parse_kmi(buffer: &[u8]) -> Result<String> {
                 && let Some(caps) = re.captures(s)
                 && let (Some(kernel_version), Some(android_version)) = (caps.get(1), caps.get(2))
             {
-                Some(format!(
-                    "{}-{}",
+                let generation = caps.get(3).and_then(|m| m.as_str().parse().ok());
+                Some(format_kmi(
                     android_version.as_str(),
-                    kernel_version.as_str()
+                    kernel_version.as_str(),
+                    generation,
                 ))
             } else {
                 None
@@ -522,13 +553,20 @@ pub struct KsuConfigArgs {
     #[arg(long, default_value = "false")]
     no_custom_rc: bool,
 
+    /// Do not run module preinit actions
+    #[arg(long, default_value = "false")]
+    no_preinit: bool,
+
     /// Force a kernel feature to a value at boot, e.g. `su_compat=0`.
     /// Forced features can not be changed or loaded by userspace. Can be repeated.
     #[arg(long, value_name = "FEATURE=VALUE", value_parser = parse_force_feature)]
     force_feature: Vec<(FeatureId, u64)>,
 
-    /// Block a kernel module from loading at boot by name, e.g.
+    /// [Developer only] Block a kernel module from loading at boot by name, e.g.
     /// `oplus_secure_guard`. Comma-separated and/or repeated. Omitting clears it.
+    /// Blocked modules fail to load with EPERM; blocking one that first stage
+    /// init loads (modules.load / modules.load.recovery) or that others depend
+    /// on can bootloop the device. You are on your own.
     #[arg(long = "block-module", value_name = "NAME", value_delimiter = ',', value_parser = parse_block_module)]
     block_module: Vec<String>,
 }
@@ -557,6 +595,7 @@ impl KsuConfigArgs {
     pub fn apply(&self, config: &mut Vec<String>) {
         set_config_flag(config, "no custom rc", "norc=1", self.no_custom_rc);
         set_config_flag(config, "allow shell", "allow_shell=1", self.allow_shell);
+        set_config_flag(config, "no preinit", "preinit=0", self.no_preinit);
 
         config.retain(|v| !v.starts_with("force_feature="));
         if !self.force_feature.is_empty() {
@@ -833,8 +872,9 @@ pub fn patch(args: BootPatchArgs) -> Result<()> {
             .entry_by_name("ksu_config")
             .and_then(CpioEntry::data)
             .and_then(|v| str::from_utf8(v).ok())
-            .map(|v| v.split(' ').map(std::borrow::ToOwned::to_owned).collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |v| {
+                v.split(' ').map(std::borrow::ToOwned::to_owned).collect()
+            });
 
         config.validate()?;
         config.apply(&mut ksu_config);
@@ -1219,5 +1259,48 @@ mod block_modules_tests {
         };
         assert!(ok.validate().is_ok());
         assert!(KsuConfigArgs::default().validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_kmi, parse_kmi};
+
+    #[test]
+    fn kmi_without_generation_split_is_unchanged() {
+        assert_eq!(format_kmi("android15", "6.6", Some(1)), "android15-6.6");
+        assert_eq!(format_kmi("android16", "6.12", None), "android16-6.12");
+    }
+
+    #[test]
+    fn kmi_generation_split_picks_matching_build() {
+        assert_eq!(
+            format_kmi("android17", "6.18", Some(5)),
+            "android17-6.18-kg5"
+        );
+        assert_eq!(
+            format_kmi("android17", "6.18", Some(6)),
+            "android17-6.18-kg6"
+        );
+        assert_eq!(
+            format_kmi("android17", "6.18", Some(7)),
+            "android17-6.18-kg6"
+        );
+        assert_eq!(
+            format_kmi("android17", "6.18", Some(0)),
+            "android17-6.18-kg5"
+        );
+        assert_eq!(format_kmi("android17", "6.18", None), "android17-6.18-kg6");
+    }
+
+    #[test]
+    fn kmi_generation_parsed_from_kernel_banner() {
+        let banner =
+            b"\0Linux version 6.18.32-android17-5-g0123456789ab-4k (build-user@build-host)\0";
+        assert_eq!(parse_kmi(banner).unwrap(), "android17-6.18-kg5");
+        let banner = b"\0Linux version 6.18.65-android17-6-gabcdef012345 (build-user@build-host)\0";
+        assert_eq!(parse_kmi(banner).unwrap(), "android17-6.18-kg6");
+        let banner = b"\0Linux version 6.6.50-android15-8-gabcdef012345 (build-user@build-host)\0";
+        assert_eq!(parse_kmi(banner).unwrap(), "android15-6.6");
     }
 }

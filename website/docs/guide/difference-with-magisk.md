@@ -1,3 +1,7 @@
+---
+description: Similarities and differences between KernelSU and Magisk modules, covering the shared module format, boot scripts, and KernelSU-specific behavior.
+---
+
 # Difference with Magisk
 
 Although KernelSU and Magisk modules have many similarities, there are inevitably some differences due to their completely different implementation mechanisms. If you want your module to work on both Magisk and KernelSU, it's essential to understand these differences.
@@ -27,3 +31,4 @@ Here are some differences:
 - KernelSU doesn't support `.replace` files, but it supports the `REMOVE` and `REPLACE` variables to remove or replace files and folders.
 - KernelSU adds the `boot-completed` stage to run scripts after the boot process is finished.
 - KernelSU adds the `post-mount` stage to run scripts after module mounting is complete.
+- KernelSU adds the `emulated-soft-reboot` stage to run scripts before userspace services are stopped during a [soft reboot](module.md#soft-reboot).
