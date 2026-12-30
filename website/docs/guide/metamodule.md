@@ -1,3 +1,7 @@
+---
+description: Metamodules are pluggable KernelSU modules that control how regular modules are mounted and installed. Learn how to use one such as meta-overlayfs, or build your own.
+---
+
 # Metamodule
 
 Metamodules are a revolutionary feature in KernelSU that transfers critical module system capabilities from the core to pluggable modules. This architectural shift maintains KernelSU's stability and security while unleashing greater innovation potential for the module ecosystem.
@@ -144,6 +148,7 @@ meta-example/
 ├── post-fs-data.sh          (post-fs-data stage script)
 ├── service.sh               (late_start service script)
 ├── boot-completed.sh        (boot completed script)
+├── emulated-soft-reboot.sh  (soft reboot script)
 ├── uninstall.sh             (metamodule's own uninstallation script)
 └── [any additional files]
 ```
@@ -236,6 +241,8 @@ This script inherits all variables and functions from the built-in `install.sh`:
 
 **Note**: This script is **NOT** called when installing the metamodule itself.
 
+**Hot install**: KernelSU applies [hot install](module.md#hot-install) requests itself after `metainstall.sh` returns. If your metamodule implements its own hot install, skip it when `KSU_HAS_HOT_INSTALL` is `true`.
+
 #### 3. metauninstall.sh - Cleanup Hook
 
 **Purpose**: Clean up resources when regular modules are uninstalled.
@@ -299,9 +306,10 @@ boot-completed stage:
 **Key points:**
 
 - `metamount.sh` runs **AFTER** all post-fs-data scripts (both metamodule and regular modules)
-- Metamodule lifecycle scripts (`post-fs-data.sh`, `service.sh`, `boot-completed.sh`) always run before regular module scripts
+- Metamodule lifecycle scripts (`post-fs-data.sh`, `service.sh`, `boot-completed.sh`, `emulated-soft-reboot.sh`) always run before regular module scripts
 - Common scripts in `.d` directories run before metamodule scripts
 - The `post-mount` stage runs after mounting is complete
+- During a [soft reboot](module.md#soft-reboot), the `emulated-soft-reboot` stage runs before userspace services are stopped and before `post-fs-data` and `metamount.sh` run again
 
 ### Symlink Mechanism
 

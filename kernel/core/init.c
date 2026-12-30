@@ -13,6 +13,7 @@
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_observer.h"
 #include "manager/throne_tracker.h"
+#include "hook/syscall_event_bridge.h"
 #include "hook/syscall_hook_manager.h"
 #include "hook/lsm_hook.h"
 #include "runtime/ksud.h"
@@ -26,8 +27,10 @@
 #include "feature/adb_root.h"
 #include "feature/selinux_hide.h"
 #include "feature/module_blacklist.h"
+#include "feature/shell_su_adb_only.h"
 #include "infra/symbol_resolver.h"
 #include "compat/jailbreak.h"
+#include "preinit/preinit.h"
 
 #if defined(__x86_64__) && !defined(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER)
 #include <asm/cpufeature.h>
@@ -92,6 +95,8 @@ module_param_named(bundled, ksu_bundled, bool, 0);
 
 int __init kernelsu_init(void)
 {
+    int ret;
+
     pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) ", package name " KSU_PACKAGE_NAME "\n");
 #if defined(__x86_64__) && !defined(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER)
     // If the kernel has the hardening patch, X86_FEATURE_INDIRECT_SAFE must be set
@@ -128,14 +133,25 @@ int __init kernelsu_init(void)
         pr_alert("shell is allowed at init!");
     }
 
+    pr_info("initializing symbol resolver\n");
     ksu_init_symbol_resolver();
     init_jailbreak();
 
     ksu_cred = prepare_creds();
     if (!ksu_cred) {
         pr_err("prepare cred failed!\n");
+        exit_jailbreak();
         return -ENOSYS;
     }
+
+    ret = ksu_selinux_inode_init();
+    if (ret) {
+        exit_jailbreak();
+        ksu_put_cred(ksu_cred);
+        ksu_cred = NULL;
+        return ret;
+    }
+
     ksu_syscall_hook_init();
 
     // Block modules early, before vendor modules are loaded in second stage.
@@ -146,6 +162,7 @@ int __init kernelsu_init(void)
     ksu_adb_root_init();
     ksu_lsm_hook_init();
     ksu_selinux_hide_init();
+    ksu_shell_su_adb_only_init();
 
     ksu_supercalls_init();
     ksu_app_profile_init();
@@ -165,6 +182,7 @@ int __init kernelsu_init(void)
         ksu_allowlist_init();
         ksu_load_allow_list();
 
+        ksu_stop_ksud_execve_hook();
         ksu_syscall_hook_manager_init();
 
         ksu_throne_tracker_init();
@@ -190,6 +208,8 @@ int __init kernelsu_init(void)
 
         ksu_ksud_init();
 
+        ksu_preinit_init();
+
         ksu_file_wrapper_init();
     }
 
@@ -208,8 +228,10 @@ void __exit kernelsu_exit(void)
 
     ksu_supercalls_exit();
 
-    if (!ksu_late_loaded)
+    if (!ksu_late_loaded) {
         ksu_ksud_exit();
+        ksu_preinit_exit();
+    }
 
     // Wait for any in-flight RCU readers (e.g. handler traversing allow_list)
     synchronize_rcu();
@@ -221,6 +243,7 @@ void __exit kernelsu_exit(void)
 
     ksu_allowlist_exit();
 
+    ksu_shell_su_adb_only_exit();
     ksu_selinux_hide_exit();
     ksu_lsm_hook_exit();
     ksu_adb_root_exit();
@@ -244,6 +267,7 @@ MODULE_AUTHOR("weishu");
 MODULE_DESCRIPTION("Android KernelSU");
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
 #else
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 #endif

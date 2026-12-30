@@ -214,9 +214,11 @@ int escape_with_root_profile(void)
         set_thread_flag(TIF_KSU_DISABLE_ESCAPE_WITH_ROOT);
     }
 
+    rcu_read_lock();
     for_each_thread (p, t) {
-        ksu_set_task_tracepoint_flag(t);
+        ksu_mark_task(t, true);
     }
+    rcu_read_unlock();
 
     setup_mount_ns(profile->namespaces);
     ksu_put_root_profile(profile);
@@ -232,13 +234,18 @@ out_abort_creds:
 void escape_to_root_for_init(void)
 {
     struct cred *cred = prepare_creds();
+    int ret;
     if (!cred) {
         pr_err("Failed to prepare init's creds!\n");
         return;
     }
 
     setup_selinux(KERNEL_SU_CONTEXT, cred);
-    commit_creds(cred);
+    ret = ksu_commit_creds(cred);
+    if (ret) {
+        pr_err("Failed to commit init's creds: %d\n", ret);
+        abort_creds(cred);
+    }
 }
 
 void __init ksu_app_profile_init(void)

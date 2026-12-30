@@ -1,9 +1,12 @@
 KDIR := $(KDIR)
 MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 ODIR := $(MDIR)
-KMI := $(notdir $(patsubst %/,%,$(KDIR)))
+KERNEL_RELEASE := $(shell cat $(KDIR)/include/config/kernel.release 2>/dev/null)
+KERNEL_HAS_MO := $(shell echo "$(KERNEL_RELEASE)" | \
+	awk -F. '{print ($$1 > 6 || ($$1 == 6 && $$2 >= 13))}')
 
-ifeq ($(KMI),android17-6.18)
+# Linux 6.13 added MO= for a separate module output directory.
+ifeq ($(KERNEL_HAS_MO),1)
 KBUILD_ARGS := M=$(MDIR) MO=$(ODIR)
 else
 KBUILD_ARGS := M=$(ODIR) src=$(MDIR)
@@ -12,7 +15,7 @@ endif
 $(info -- KDIR: $(KDIR))
 $(info -- MDIR: $(MDIR))
 $(info -- OUTPUT DIR: $(ODIR))
-$(info -- KMI: $(KMI))
+$(info -- KERNEL RELEASE: $(KERNEL_RELEASE))
 $(info -- KBUILD_ARGS: $(KBUILD_ARGS))
 
 .PHONY: all compdb clean format check-format
@@ -28,9 +31,12 @@ clean:
 	rm check_symbol
 check_symbol: tools/check_symbol.c
 	$(CC) tools/check_symbol.c -o check_symbol
+# preinit/runner/nolibc is vendored verbatim, keep it out of formatting
+FORMAT_FILES = find . -path ./preinit/runner/nolibc -prune -o \( -name "*.c" -o -name "*.h" \) -print0
+
 format:
-	find . \( -name "*.c" -o -name "*.h" \) -print0 | xargs -0 clang-format -i
+	$(FORMAT_FILES) | xargs -0 clang-format -i
 check-format:
-	find . \( -name "*.c" -o -name "*.h" \) -print0 | xargs -0 clang-format --dry-run --Werror
+	$(FORMAT_FILES) | xargs -0 clang-format --dry-run --Werror
 
 # Keep a new line here!! Because someone may append config
